@@ -1,78 +1,63 @@
-"""Download only the pinned official KuaiRand blocks and verify their published digests."""
+"""Fetch only the two pinned RecZoo ZIPs and validate publisher checksums."""
 import concurrent.futures
 import hashlib
 import json
 import os
+from pathlib import Path
 import shutil
 import subprocess
 import time
-from pathlib import Path
-
+import zipfile
 from .io import atomic_json
 
-ROOT = Path("work/data/KuaiRand")
-MANIFEST = json.loads(Path("config/assets.json").read_text())
-STAMP = Path("work/assets.json")
-
-
-def digest(path, entry):
-    if path.stat().st_size != entry["size"]:
-        return False
-    if len(entry["digest"]) == 64:
-        state = hashlib.sha256()
-    else:
-        state = hashlib.sha1(f"blob {entry['size']}\0".encode())
-    with path.open("rb") as f:
-        while chunk := f.read(4 << 20):
-            state.update(chunk)
-    return state.hexdigest() == entry["digest"]
-
-
-def fetch(entry):
-    target = ROOT / entry["path"]
-    if target.is_file() and digest(target, entry):
-        return entry["path"]
-    target.parent.mkdir(parents=True, exist_ok=True)
-    part = target.with_suffix(target.suffix+".part")
-    urls = [f"{base}/datasets/{MANIFEST['repository']}/resolve/{MANIFEST['revision']}/{entry['path']}"
-            for base in dict.fromkeys([os.getenv("HF_ENDPOINT","https://hf-mirror.com").rstrip("/"), "https://huggingface.co", "https://hf-mirror.com"])]
-    for attempt in range(5):
-        for url in urls:
-            # A cache-busting query prevents expired signed redirects returned by intermediary caches.
-            command = ["curl", "--fail", "--silent", "--show-error", "--location", "--connect-timeout", "12", "--speed-time", "50", "--speed-limit", "2048", "--continue-at", "-", "-o", str(part), url + "?download=true&v=" + str(int(time.time()//600))]
-            if part.exists() and part.stat().st_size >= entry["size"]:
-                if digest(part, entry):
-                    part.replace(target)
-                    return entry["path"]
-                part.unlink()
-            proc = subprocess.run(command)
-            if proc.returncode == 33:
-                part.unlink(missing_ok=True)
-            if proc.returncode == 0 and digest(part, entry):
-                part.replace(target)
-                return entry["path"]
-        time.sleep(min(30, 2**attempt))
-    raise RuntimeError(f"failed to fetch or verify {target}")
-
+SOURCES = json.loads(Path("config/assets.json").read_text())
+BASE = Path("work/ctr")
+def fetch(name):
+    spec = SOURCES[name]
+    dest = BASE / name
+    dest.mkdir(parents=True, exist_ok=True)
+    stamp = dest / "verified.json"
+    if stamp.exists():
+        record = json.loads(stamp.read_text())
+        if record["revision"] == spec["revision"] and all((dest / k).is_file() and (dest / k).stat().st_size == v for k,v in record["sizes"].items()):
+            return name
+    path = dest / (name + ".zip.part")
+    if not path.exists() or path.stat().st_size < spec["size"]:
+        for endpoint in dict.fromkeys((os.getenv("HF_ENDPOINT","https://hf-mirror.com"),"https://huggingface.co","https://hf-mirror.com")):
+            url = f"{endpoint.rstrip('/')}/datasets/reczoo/{name}/resolve/{spec['revision']}/{name}.zip?download=true&v={int(time.time()//120)}"
+            code = subprocess.run(["curl","-fsSL","--connect-timeout","15","--speed-limit","2048","--speed-time","45","--retry","2","-C","-","-o",str(path),url]).returncode
+            if code == 33: path.unlink(missing_ok=True)
+            if code == 0: break
+    if not path.exists() or path.stat().st_size < spec["size"]:raise IOError(f"Incomplete {name}")
+    with path.open("rb") as inp:
+        if hashlib.file_digest(inp,"sha256").hexdigest() != spec["digest"]:
+            path.unlink()
+            raise ValueError(f"SHA256 mismatch on {name}")
+    sizes = {}
+    with zipfile.ZipFile(path) as archive:
+        wanted = set(spec["md5"])
+        if name == "KuaiVideo_x1": wanted.add("item_visual_emb_dim64.h5")
+        for entry in archive.infolist():
+            field = Path(entry.filename).name
+            if field not in wanted or "__MACOSX" in entry.filename: continue
+            if field in sizes:raise ValueError(f"Duplicate archive member {field}")
+            tmp = dest / (field + ".building")
+            digest = hashlib.md5()
+            with archive.open(entry) as inp, tmp.open("wb") as out:
+                while block := inp.read(4<<20):
+                    digest.update(block)
+                    out.write(block)
+            if field in spec["md5"] and digest.hexdigest() != spec["md5"][field]:raise ValueError(f"MD5 mismatch on {field}")
+            tmp.replace(dest / field)
+            sizes[field]=entry.file_size
+        if wanted != set(sizes):raise ValueError(f"Missing {wanted-set(sizes)} in {archive.namelist()}")
+    atomic_json(stamp, {"revision":spec["revision"],"sizes":sizes,"sha256":spec["digest"]})
+    path.unlink()
+    return name
 
 def main():
-    ROOT.mkdir(parents=True, exist_ok=True)
-    files = MANIFEST["files"]
-    remaining = sum(max(0, f["size"] - ((ROOT / f["path"]).stat().st_size if (ROOT / f["path"]).exists() else 0)) for f in files)
-    if shutil.disk_usage(ROOT).free < remaining + 4 * 2**30:
-        raise RuntimeError("insufficient free space for published blocks")
-    sizes = {f["path"]: f["size"] for f in files}
-    total_bytes = sum(sizes.values())
-    with concurrent.futures.ThreadPoolExecutor(max_workers=int(os.getenv("RANKLAB_DOWNLOAD_WORKERS", "4"))) as pool:
-        futures = [pool.submit(fetch, f) for f in files]
-        count = 0
-        nbytes = 0
-        for future in concurrent.futures.as_completed(futures):
-            nbytes += sizes[future.result()]
-            count += 1
-            atomic_json("work/download-progress.json", {"stage":"download-verified", "done":count,"total":len(files),"bytes":nbytes,"total_bytes":total_bytes})
-    atomic_json(STAMP, {"revision":MANIFEST["revision"],"files":len(files),"bytes":total_bytes})
+    with concurrent.futures.ThreadPoolExecutor(max_workers=2) as pool:
+        for name in pool.map(fetch,SOURCES): print("verified",name,flush=True)
+    atomic_json("work/ctr/assets.json",{n:s["revision"] for n,s in SOURCES.items()})
 
-
-if __name__ == "__main__":
-    main()
+if __name__=="__main__":main()

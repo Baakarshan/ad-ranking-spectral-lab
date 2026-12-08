@@ -17,3 +17,9 @@ __pycache__/
 *.npz
 *.jsonl
 .DS_Store
+*.h5
+*.hdf5
+*.csv
+!experiments/results_ledger.csv
+*.model
+*.zip
