@@ -1,0 +1,11 @@
+torch>=2.5.1
+numpy
+scipy
+scikit-learn
+pandas
+pyarrow
+matplotlib
+h5py
+PyYAML
+tqdm
+polars
