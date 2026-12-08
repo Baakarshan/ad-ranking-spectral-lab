@@ -67,7 +67,7 @@ def evaluate(model,panel,cfg,split,rank,world,device,micro,workers,folder,smoke=
     start = count*rank//world
     stop = count*(rank+1)//world
     indices = np.arange(start,stop) if not smoke else np.random.default_rng(2026).choice(panel.sizes[split],count,replace=False)[start:stop]
-    dtype = np.dtype([("p","<f4"),("y","u1"),("u","<i8")])
+    dtype = np.dtype([("logit","<f4"),("y","u1"),("u","<i8")])
     shard = folder/f"{split}-{rank}.npy"
     output = np.lib.format.open_memmap(shard,mode="w+",shape=(len(indices),),dtype=dtype)
     cur = 0
@@ -77,9 +77,9 @@ def evaluate(model,panel,cfg,split,rank,world,device,micro,workers,folder,smoke=
             batch = move(cpu,device)
             with torch.autocast("cuda",torch.bfloat16,enabled=device.type=="cuda"):
                 pred = model(batch)
-            prob = torch.sigmoid(pred.float()).cpu().numpy().reshape(-1)
-            n = len(prob)
-            output["p"][cur:cur+n] = prob
+            logits = pred.float().cpu().numpy().reshape(-1)
+            n = len(logits)
+            output["logit"][cur:cur+n] = logits
             output["u"][cur:cur+n] = torch.as_tensor(cpu["user"]).reshape(-1).numpy()
             output["y"][cur:cur+n] = torch.as_tensor(cpu["label"]).reshape(-1).numpy()
             cur += n
@@ -95,9 +95,9 @@ def evaluate(model,panel,cfg,split,rank,world,device,micro,workers,folder,smoke=
         if len(merged)!=count:
             raise RuntimeError("evaluation count differs from official split")
         if split=="valid":
-            metrics = {"auc":float(roc_auc_score(merged["y"],merged["p"])),"rows":count}
+            metrics = {"auc":float(roc_auc_score(merged["y"],merged["logit"])),"rows":count}
         else:
-            metrics = one_task(merged["y"],merged["p"],merged["u"])
+            metrics = one_task(merged["y"],merged["logit"],merged["u"],from_logits=True)
         for r in range(world):
             (folder/f"{split}-{r}.npy").unlink()
     shared = [metrics]
@@ -106,15 +106,15 @@ def evaluate(model,panel,cfg,split,rank,world,device,micro,workers,folder,smoke=
     return shared[0]
 
 
-def audit(model,panel,cfg,micro,device):
-    n=min(64,panel.sizes["test"])
+def audit(model,panel,cfg,micro,device,split="test"):
+    n=min(64,panel.sizes[split])
     # Identical label-blind audit sample for every model.
-    idx=np.random.default_rng(765).choice(panel.sizes["test"],n,replace=False)
+    idx=np.random.default_rng(765).choice(panel.sizes[split],n,replace=False)
     results=[]
     with torch.inference_mode():
         # A missing history spectrum is an item-level observation. Aggregate only observed rows.
         for start in range(n):
-            b=move(panel.batch("test",idx[start:start+1]),device)
+            b=move(panel.batch(split,idx[start:start+1]),device)
             values=[]
             with torch.autocast("cuda",torch.bfloat16,enabled=device.type=="cuda"):
                 model(b,diagnostics=values)
@@ -126,7 +126,7 @@ def audit(model,panel,cfg,micro,device):
         traces.append({"layer":layer+1,"erank":float(np.mean(e)),"ferank":float(np.mean(observed)) if observed else None,
                        "ferank_rows":len(observed)})
     scope="history" if cfg["model"]=="Spectral" else "model-specific"
-    return {"rows":n,"seed":765,"layers":traces,"score_scope":scope}
+    return {"rows":n,"seed":765,"layers":traces,"score_scope":scope,"split":split}
 
 
 def bench(model,panel,device):
@@ -436,7 +436,7 @@ def run(args,cfg,panel,rank,world,device):
             if not np.isfinite(final_signal) or final_signal>=fixed_signal:
                 raise RuntimeError(f"smoke did not reduce fixed-panel training loss: {fixed_signal} -> {final_signal}")
             if rank==0:
-                trace=audit(model,panel,cfg,args.micro,device)
+                trace=audit(model,panel,cfg,args.micro,device,split="valid")
                 if not np.isfinite(losses).all():
                     raise RuntimeError("nonfinite smoke loss")
                 atomic_json(args.out,{"steps":iterations,"fixed_panel_initial_bce":fixed_signal,"fixed_panel_final_bce":final_signal,"initial_mean_loss":float(np.mean(losses[:10])),"final_mean_loss":float(np.mean(losses[-10:])),"validation":stats,"rank_trace":trace})

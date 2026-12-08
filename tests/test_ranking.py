@@ -67,3 +67,15 @@ class Ranking(unittest.TestCase):
         self.assertEqual(v["gauc_users"],2)
         self.assertLess(cosine(0,100),cosine(4,100))
         self.assertLess(cosine(99,100),cosine(10,100))
+
+    def test_extreme_logits_and_grouped_ties(self):
+        from sklearn.metrics import roc_auc_score
+        logits=np.array([40,41,70,-70,1,1,1],np.float32)
+        y=np.array([0,1,0,1,0,1,1],np.uint8)
+        users=np.array([2,2,4,4,5,5,6])
+        result=one_task(y,logits,users,from_logits=True)
+        self.assertAlmostEqual(result['auc'],roc_auc_score(y,logits))
+        self.assertAlmostEqual(result['gauc'],.5)
+        self.assertEqual(result['gauc_rows'],6)
+        loss=torch.nn.functional.binary_cross_entropy_with_logits(torch.tensor(logits).double(),torch.tensor(y).double())
+        self.assertAlmostEqual(result['logloss'],loss.item(),places=12)
