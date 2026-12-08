@@ -3,6 +3,7 @@ import argparse
 import concurrent.futures
 import contextlib
 import gc
+import hashlib
 import json
 import math
 import os
@@ -111,8 +112,9 @@ def audit(model,panel,cfg,micro,device):
     idx=np.random.default_rng(765).choice(panel.sizes["test"],n,replace=False)
     results=[]
     with torch.inference_mode():
-        for start in range(0,n,8):
-            b=move(panel.batch("test",idx[start:start+8]),device)
+        # A missing history spectrum is an item-level observation. Aggregate only observed rows.
+        for start in range(n):
+            b=move(panel.batch("test",idx[start:start+1]),device)
             values=[]
             with torch.autocast("cuda",torch.bfloat16,enabled=device.type=="cuda"):
                 model(b,diagnostics=values)
@@ -120,8 +122,15 @@ def audit(model,panel,cfg,micro,device):
     traces = []
     for layer in range(len(results[0])):
         e,f = zip(*(row[layer] for row in results))
-        traces.append({"layer":layer+1,"erank":float(np.mean(e)),"ferank":None if f[0] is None else float(np.mean(f))})
-    return {"rows":n,"seed":765,"layers":traces}
+        observed=[v for v in f if v is not None]
+        traces.append({"layer":layer+1,"erank":float(np.mean(e)),"ferank":float(np.mean(observed)) if observed else None,
+                       "ferank_rows":len(observed)})
+    scope="history" if cfg["model"]=="Spectral" and (model_cfg_operator(model)=="sequence-gram" or cfg["variant"]=="no-spectrum") else "active-pool" if cfg["model"]=="Spectral" else "model-specific"
+    return {"rows":n,"seed":765,"layers":traces,"score_scope":scope}
+
+
+def model_cfg_operator(model):
+    return model.blocks[0].operator
 
 
 def bench(model,panel,device):
@@ -156,14 +165,130 @@ def bench(model,panel,device):
     return {"latency":records,"profiled_flops_per_request":sum(e.flops for e in prof.key_averages()),"flop_scope":"PyTorch profiler supported operators"}
 
 
+class SpectralNumerics(RuntimeError):
+    pass
+
+
+def failure_kind(exc):
+    if isinstance(exc,torch.OutOfMemoryError):
+        return "oom"
+    if isinstance(exc,(SpectralNumerics,torch.linalg.LinAlgError)):
+        return "spectral_numerics"
+    if "failed to converge" in str(exc).lower() and any(s in str(exc).lower() for s in ("svd","eig","linalg")):
+        return "spectral_numerics"
+    return "execution_error"
+
+
+def gradient_check(model):
+    missing=[]
+    parameters=[]
+    for name,param in model.named_parameters():
+        if param.requires_grad:
+            if param.grad is None:missing.append(name)
+            else:parameters.append((name,param.grad))
+    if missing:raise RuntimeError("Unused trainable parameters: "+", ".join(missing))
+    # One scalar norm per parameter avoids duplicating giant embedding tables on the GPU.
+    values=torch.stack(torch._foreach_norm([g for _,g in parameters],float("inf")))
+    bad=~torch.isfinite(values)
+    if bool(bad.any()):
+        names=[parameters[i][0] for i in bad.nonzero().flatten().tolist()]
+        raise SpectralNumerics("Nonfinite gradients: "+", ".join(names))
+
+
+def padding_mask(history,domain):
+    if domain=="KuaiVideo_x1":
+        # The two histories are concatenated as separate token sequences in the model.
+        return history.eq(0).transpose(1,2).flatten(1)
+    return ~history.ne(0).any(-1)
+
+
+def padding_order(panel,seed,micro,world,domain=None):
+    """Deterministic train-only panel; at least one natural padded row in every rank's update."""
+    rng=np.random.default_rng(seed)
+    n=panel.sizes["train"]
+    total=100*micro*world
+    order=rng.choice(n,total,replace=total>n).reshape(100,world,micro)
+    padded=[]
+    for offset in range(0,n,256):
+        # Blocks span a permutation of row indices without a full panel materialization.
+        ids=(np.arange(offset,min(n,offset+256))+seed)%n
+        histories=panel.batch("train",ids)["history"]
+        if panel.seq_fields and getattr(panel,"fields",None):
+            mask=padding_mask(histories,domain).any(1)
+        else:
+            raise ValueError("Missing history feature declarations")
+        padded.extend(ids[mask.numpy()].tolist())
+        if len(padded)>=100*world:break
+    if not padded:raise ValueError("Train split has no naturally padded history")
+    order[:,:,0]=rng.choice(padded,100*world,replace=len(padded)<100*world).reshape(100,world)
+    return order
+
+
+def operator_probe(model,net,optimizer,panel,args,cfg,rank,world,device):
+    order=padding_order(panel,cfg["seed"],args.micro,world,cfg.get("domain"))
+    local=order[:,rank,:].reshape(-1)
+    digest=hashlib.sha256(order.astype("<i8").tobytes()).hexdigest()
+    expected=100*args.micro*world
+    record={"operator":args.operator,"seed":cfg["seed"],"micro":args.micro,"workers":args.workers,
+            "cpu_threads":torch.get_num_threads(),"global_batch":args.micro*world,"formal_global_batch":cfg["global_batch"],
+            "panel_order_sha256":digest,"steps":0,"rows":0,"steps_with_padding":0,"pad_positions":0}
+    cuda=device.type=="cuda"
+    if cuda:
+        torch.cuda.reset_peak_memory_stats(device)
+        torch.cuda.synchronize(device)
+    if world>1:dist.barrier()
+    begin=time.perf_counter()
+    try:
+        for batch in load_batches(panel,"train",local,args.micro,args.workers):
+            values=move(batch,device)
+            pad=int(padding_mask(batch["history"],cfg.get("domain")).sum())
+            if not pad:raise ValueError("Operator audit batch lost natural padding")
+            optimizer.zero_grad(set_to_none=True)
+            with torch.autocast(device.type,torch.bfloat16,enabled=cuda):
+                preds=net(values)
+            loss=F.binary_cross_entropy_with_logits(preds.float(),values["label"].float().reshape(-1))
+            if not bool(torch.isfinite(loss)):raise SpectralNumerics("Nonfinite operator training loss")
+            loss.backward()
+            gradient_check(model)
+            torch.nn.utils.clip_grad_norm_(model.parameters(),5.,error_if_nonfinite=True)
+            optimizer.step()
+            record["steps"]+=1
+            record["pad_positions"]+=pad
+            record["steps_with_padding"]+=1
+            record["rows"]+=len(preds)
+            if rank==0 and record["steps"]%10==0 and device.type=="cuda":
+                atomic_json("work/current.json",dict(stage="operator-stability",name=cfg["name"],
+                           operator=args.operator,done=record["steps"],total=100,physical_batch=args.micro,cards=world))
+        if cuda:torch.cuda.synchronize(device)
+        seconds=time.perf_counter()-begin
+        measure=torch.tensor([seconds,torch.cuda.max_memory_allocated(device) if cuda else 0],device=device,dtype=torch.float64)
+        counts=torch.tensor([record["rows"],record["pad_positions"]],device=device,dtype=torch.long)
+        if world>1:
+            dist.all_reduce(measure,op=dist.ReduceOp.MAX)
+            dist.all_reduce(counts)
+        if record["steps"]!=100 or int(counts[0])!=expected:raise ValueError("Incomplete paired stability trial")
+        record.update(status="stable",rows=int(counts[0]),pad_positions=int(counts[1]),seconds=float(measure[0]),
+                      peak_bytes=int(measure[1]),rows_per_second=expected/float(measure[0]),cards=world,
+                      checked_trainable_parameters=sum(p.requires_grad for p in model.parameters()))
+        if rank==0:atomic_json(args.out,record)
+    except Exception as exc:
+        record.update(status="failed",error_kind=failure_kind(exc),error=str(exc),rank=rank,
+                      seconds=time.perf_counter()-begin,peak_bytes=torch.cuda.max_memory_allocated(device) if cuda else 0)
+        atomic_json(str(args.out)+f".rank{rank}.error.json",record)
+        raise
+
+
 def main():
     from .dataset import Panel
     parser=argparse.ArgumentParser()
     parser.add_argument("config")
-    parser.add_argument("--mode",choices=["smoke","trial","train"],default="train")
+    parser.add_argument("--mode",choices=["smoke","trial","train","operator"],default="train")
     parser.add_argument("--micro",type=int,required=True)
     parser.add_argument("--workers",type=int,required=True)
     parser.add_argument("--out",required=True)
+    parser.add_argument("--operator",choices=("sequence-gram","pool-sdpa"))
+    parser.add_argument("--fingerprint",required=True)
+    parser.add_argument("--policy-hash",default="")
     args=parser.parse_args()
     cfg=json.loads(Path(args.config).read_text())
     rank=int(os.environ.get("LOCAL_RANK",0))
@@ -171,12 +296,17 @@ def main():
     device=torch.device("cuda",rank)
     torch.cuda.set_device(device)
     if world>1:
-        dist.init_process_group("nccl",device_id=device,timeout=timedelta(hours=2))
+        dist.init_process_group("nccl",device_id=device,timeout=timedelta(minutes=10))
     try:
         run(args,cfg,Panel(cfg["domain"]),rank,world,device)
-    finally:
-        if world>1:
-            dist.destroy_process_group()
+    except Exception as exc:
+        path=Path(str(args.out)+f".rank{rank}.error.json")
+        if not path.exists():
+            atomic_json(path,dict(status="failed",rank=rank,error_kind=failure_kind(exc),error=str(exc),
+                                  operator=args.operator,mode=args.mode))
+        raise
+    else:
+        if world>1 and dist.is_initialized():dist.destroy_process_group()
 
 
 def run(args,cfg,panel,rank,world,device):
@@ -185,11 +315,15 @@ def run(args,cfg,panel,rank,world,device):
     torch.cuda.manual_seed(cfg["seed"])
     torch.set_float32_matmul_precision("high")
     mode=args.mode
-    folder=Path("work/runs")/cfg["name"]/mode
+    folder=Path("work/runs")/cfg["name"]/args.fingerprint/mode
     folder.mkdir(parents=True,exist_ok=True)
-    model=Ranker(panel,cfg).to(device)
+    model_cfg=dict(cfg,operator=args.operator) if args.operator else cfg
+    model=Ranker(panel,model_cfg).to(device)
     net=DistributedDataParallel(model,device_ids=[rank],gradient_as_bucket_view=True,find_unused_parameters=True) if world>1 else model
     optimizer=torch.optim.AdamW(model.parameters(),lr=cfg["lr"],weight_decay=1e-5,fused=True)
+    if mode=="operator":
+        operator_probe(model,net,optimizer,panel,args,cfg,rank,world,device)
+        return
     total=panel.sizes["train"]
     global_bs=cfg["global_batch"] if mode!="smoke" else 64
     # Smoke checks optimizer/backprop on a real, reproducible 4096-row split.
@@ -268,7 +402,12 @@ def run(args,cfg,panel,rank,world,device):
             lr=cfg["lr"]*(cosine(epoch*steps+step,cfg["max_epochs"]*steps) if mode=="train" else 1.)
             for group in optimizer.param_groups:
                 group["lr"]=lr
-            torch.nn.utils.clip_grad_norm_(model.parameters(),5.,error_if_nonfinite=True)
+            try:
+                torch.nn.utils.clip_grad_norm_(model.parameters(),5.,error_if_nonfinite=True)
+            except RuntimeError as exc:
+                if args.operator and "non-finite" in str(exc).lower():
+                    raise SpectralNumerics("Nonfinite gradient norm during "+mode) from exc
+                raise
             optimizer.step()
             if mode=="smoke":
                 losses.append(loss_sum/max(1,n))
@@ -324,6 +463,8 @@ def run(args,cfg,panel,rank,world,device):
     torch.cuda.empty_cache()
     model.load_state_dict(torch.load(folder/"best.pt",map_location="cpu",weights_only=True))
     test=evaluate(model,panel,cfg,"test",rank,world,device,args.micro,args.workers,folder)
+    # Exclusive compile/latency work can exceed the communication timeout. Both ranks have their metrics.
+    if world>1:dist.destroy_process_group()
     if rank==0:
         trace=audit(model,panel,cfg,args.micro,device)
         latency=bench(model,panel,device) if cfg["seed"]==2026 else None
@@ -332,12 +473,13 @@ def run(args,cfg,panel,rank,world,device):
         rec={"config":cfg,"commit":subprocess.check_output(["git","rev-parse","HEAD"],text=True).strip(),"data_rows":panel.sizes,
              "best_validation_auc":best,"history":history,"test":test,"rank_trace":trace,"efficiency":latency,
              "training_seconds":train_time,"parameters":params,"dense_parameters":params-emb,
-             "micro":args.micro,"cpu_workers":args.workers,"cards":world,"precision":"bf16 forward, fp32 BCE and SVD",
+             "micro":args.micro,"cpu_workers":args.workers,"cpu_threads":torch.get_num_threads(),
+             "operator":args.operator,"operator_policy_sha256":args.policy_hash,"protocol_sha256":args.fingerprint,
+             "cards":world,"precision":"bf16 forward, fp32 BCE and SVD",
              "torch":torch.__version__,"gpu":torch.cuda.get_device_name(device),"complete":True}
         atomic_json(args.out,rec)
         (folder/"best.pt").unlink()
         current.unlink()
-    if world>1: dist.barrier()
 
 
 if __name__=="__main__":
