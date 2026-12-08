@@ -161,6 +161,12 @@ def determine(cfg,operator,key,policy_hash):
     successes=[r for r in tests if "rate" in r]
     if not successes:raise RuntimeError("Even a one-example physical microbatch did not fit")
     best=max(successes,key=lambda x:x["rate"])["micro"]
+    # Resolve the factor-of-four gaps around the measured winner.
+    measured={t["micro"] for t in tests}
+    for neighbor in (best*2,best//2):
+        if 1 <= neighbor <= cfg["global_batch"]//2 and neighbor not in measured:
+            measure(neighbor,2,4)
+    best=max((v for v in tests if "rate" in v),key=lambda v:v["rate"])["micro"]
     for workers,threads in ((1,2),(4,8)):
         measure(best,workers,threads)
     result=dict(selected=max((v for v in tests if "rate" in v),key=lambda v:v["rate"]),trials=tests)

@@ -59,6 +59,20 @@ def gram_spectral_parts(history, mask, tau, beta):
         return soft.to(history.dtype), bias.to(history.dtype)
 
 
+class SlotLinear(nn.Module):
+    """One affine map per fixed interaction slot, evaluated as a batched GEMM."""
+    def __init__(self, slots, inputs, outputs):
+        super().__init__()
+        limit = 1 / math.sqrt(inputs)
+        self.weight = nn.Parameter(torch.empty(slots, inputs, outputs))
+        self.bias = nn.Parameter(torch.empty(slots, 1, outputs))
+        nn.init.uniform_(self.weight, -limit, limit)
+        nn.init.uniform_(self.bias, -limit, limit)
+
+    def forward(self, x):
+        return torch.baddbmm(self.bias, x.transpose(0, 1), self.weight).transpose(0, 1)
+
+
 class SpectralBlock(nn.Module):
     """A pool of 6 field, 2 visual, and 2 readout slots exchanges data with history."""
     def __init__(self,width,cfg,has_visual):
@@ -83,10 +97,10 @@ class SpectralBlock(nn.Module):
         active = list(range(10)) if has_visual else [0,1,2,3,4,5,8,9]
         self.register_buffer("active_slots", torch.tensor(active))
         self.mix = nn.Linear(10*width,10*width) if variant!="no-fullmix-glu" else None
-        self.w1 = nn.Linear(width,2*width)
-        self.w2 = nn.Linear(width,2*width) if variant!="no-fullmix-glu" else None
-        self.w3 = nn.Linear(2*width,width)
-        self.wr = nn.Linear(width,width)
+        self.w1 = SlotLinear(10,width,2*width)
+        self.w2 = SlotLinear(10,width,2*width) if variant!="no-fullmix-glu" else None
+        self.w3 = SlotLinear(10,2*width,width)
+        self.wr = SlotLinear(10,width,width)
 
     def _sdpa(self, queries, keys, mask):
         # Empty histories receive a zero update at the readout. Explicitly

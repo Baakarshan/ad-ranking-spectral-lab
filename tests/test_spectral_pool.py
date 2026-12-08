@@ -4,7 +4,7 @@ from unittest.mock import patch
 
 import torch
 
-from ranklab.models import Ranker, SpectralBlock, gram_spectral_parts
+from ranklab.models import Ranker, SlotLinear, SpectralBlock, gram_spectral_parts
 
 
 class Panel:
@@ -22,6 +22,18 @@ def config(domain="KuaiVideo_x1",variant="full",operator="sequence-gram"):
 
 
 class TenSlotTests(unittest.TestCase):
+    def test_slot_linear_matches_independent_affine_maps_and_gradients(self):
+        layer = SlotLinear(10, 5, 7).double()
+        x = torch.randn(3, 10, 5, dtype=torch.double, requires_grad=True)
+        expected = torch.stack([x[:, i] @ layer.weight[i] + layer.bias[i] for i in range(10)], dim=1)
+        actual = layer(x)
+        torch.testing.assert_close(actual, expected)
+        for a, b in zip(torch.autograd.grad(actual[:, 3].sum(), (x, layer.weight, layer.bias)),
+                        torch.autograd.grad(expected[:, 3].sum(), (x, layer.weight, layer.bias))):
+            torch.testing.assert_close(a, b)
+        grad = torch.autograd.grad(layer(x)[:, 3].sum(), layer.weight)[0]
+        self.assertEqual(grad[:3].count_nonzero() + grad[4:].count_nonzero(), 0)
+
     def setUp(self):
         torch.set_num_threads(1)
         torch.manual_seed(43)

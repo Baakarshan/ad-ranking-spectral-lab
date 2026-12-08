@@ -7,7 +7,7 @@ BASES = ("DCNv2-DIN", "RankMixer", "OneTrans", "RankElastor")
 MODES = ("no-mm-cross", "no-spectrum", "no-fullmix-glu", "legacy-joint")
 SEEDS = (2026, 2024, 2025)
 SCALES = {"small": (128, 2), "base": (256, 3), "large": (384, 6)}
-VERSION = "spectral-bidirectional-v3"
+VERSION = "spectral-bidirectional-slotffn-v4"
 TOTAL = 19
 PHASE_ENDS = (5, 9, 15, 19)
 

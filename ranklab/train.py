@@ -426,8 +426,16 @@ def run(args,cfg,panel,rank,world,device):
         if world>1: dist.barrier()
         train_time+=time.perf_counter()-segment
         if mode=="trial":
+            seconds=time.perf_counter()-measure_start
+            local=[torch.cuda.max_memory_allocated(device),torch.cuda.max_memory_reserved(device)]
+            peaks=[local]
+            if world>1:
+                peaks=[None]*world
+                dist.all_gather_object(peaks,local)
             if rank==0:
-                atomic_json(args.out,{"rows":measured_rows,"seconds":time.perf_counter()-measure_start,"micro":args.micro,"workers":args.workers,"cards":world})
+                atomic_json(args.out,{"rows":measured_rows,"seconds":seconds,"micro":args.micro,"workers":args.workers,
+                                     "cards":world,"allocated_peak_bytes_by_rank":[v[0] for v in peaks],
+                                     "reserved_peak_bytes_by_rank":[v[1] for v in peaks]})
             return
         if mode=="smoke":
             if iterations<100: continue
