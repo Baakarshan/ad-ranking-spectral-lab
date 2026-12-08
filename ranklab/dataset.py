@@ -27,7 +27,7 @@ ALIASES = {'taobao': TAOBAO, 'kuai': KUAI, TAOBAO.lower(): TAOBAO, KUAI.lower():
 TAO_FIELDS = ('userid', 'cms_segid', 'cms_group_id', 'final_gender_code', 'age_level', 'pvalue_level',
               'shopping_level', 'occupation', 'new_user_class_level', 'adgroup_id', 'cate_id', 'campaign_id',
               'customer', 'brand', 'pid', 'btag')
-PROTOCOL = 'reczoo-ctr-v1'
+PROTOCOL = 'reczoo-ctr-v2-train-vocab'
 SPLITS = ('train', 'valid', 'test')
 
 
@@ -153,7 +153,9 @@ def fit_vocab(table, limit, spec, dest):
         for c in fields:
             tally(counters,c,batch[c].chunk(0))
         for c,k in zip(spec['history'],spec['channels']):
-            tally(counters,k,batch[c].chunk(0).values)
+            # The backing values buffer also contains rows beyond a sliced
+            # row group's train/validation cut. Flatten only logical rows.
+            tally(counters,k,batch[c].chunk(0).flatten())
     keys={k:np.array(sorted(i for i,n in counters[k].items() if n>=10),dtype=np.int64) for k in fields}
     tmp=dest.with_suffix('.building')
     with tmp.open('wb') as w:

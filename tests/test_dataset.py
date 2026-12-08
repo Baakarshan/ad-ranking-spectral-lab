@@ -4,11 +4,22 @@ import tempfile
 import unittest
 import numpy as np
 import h5py
+import pyarrow as pa
+import pyarrow.parquet as pq
 
-from ranklab.dataset import build,Panel,schema,KUAI,TAOBAO
+from ranklab.dataset import build,Panel,schema,KUAI,TAOBAO,fit_vocab
 
 
 class PanelTests(unittest.TestCase):
+    def test_history_vocabulary_is_fit_only_before_intragroup_cut(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            path=Path(tmp)
+            table=pa.table({'item':[3,4,5], 'events':[[7]*10,[8]*9,[8]+[99]*12]})
+            pq.write_table(table,path/'data.parquet',row_group_size=3)
+            spec={'fields':['item'],'history':['events'],'channels':['item']}
+            lookup=fit_vocab(pq.ParquetFile(path/'data.parquet'),2,spec,path/'vocab.npz')
+            self.assertEqual(lookup['item'].keys.tolist(),[7])
+
     def test_fit_split_provenance_and_visual_ids(self):
         with tempfile.TemporaryDirectory() as t:
             t=Path(t)
