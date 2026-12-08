@@ -2,7 +2,7 @@
 import argparse
 import concurrent.futures
 import contextlib
-import hashlib
+import gc
 import json
 import math
 import os
@@ -65,7 +65,7 @@ def evaluate(model,panel,cfg,split,rank,world,device,micro,workers,folder,smoke=
     count = min(512,panel.sizes[split]) if smoke else panel.sizes[split]
     start = count*rank//world
     stop = count*(rank+1)//world
-    indices = np.arange(start,stop)
+    indices = np.arange(start,stop) if not smoke else np.random.default_rng(2026).choice(panel.sizes[split],count,replace=False)[start:stop]
     dtype = np.dtype([("p","<f4"),("y","u1"),("u","<i8")])
     shard = folder/f"{split}-{rank}.npy"
     output = np.lib.format.open_memmap(shard,mode="w+",shape=(len(indices),),dtype=dtype)
@@ -212,6 +212,19 @@ def run(args,cfg,panel,rank,world,device):
         begin_epoch,begin_step=state["next"]
         best,stale,history,train_time=state["stats"]
         del state
+    fixed_signal = None
+    def fixed_train_loss():
+        model.eval()
+        chosen = np.random.default_rng(2026).choice(size,min(128,size),replace=False)
+        losses = []
+        with torch.inference_mode(), torch.autocast("cuda",torch.bfloat16):
+            for j in range(0,len(chosen),args.micro):
+                sample=move(panel.batch("train",chosen[j:j+args.micro]),device)
+                z=model(sample)
+                losses.extend(F.binary_cross_entropy_with_logits(z.float(),sample["label"].reshape(-1).float(),reduction="none").tolist())
+        return float(np.mean(losses))
+    if mode=="smoke":
+        fixed_signal=fixed_train_loss()
     iterations=0
     losses=[]
     measured_rows=0
@@ -284,11 +297,14 @@ def run(args,cfg,panel,rank,world,device):
         if mode=="smoke":
             if iterations<100: continue
             stats=evaluate(model,panel,cfg,"valid",rank,world,device,args.micro,args.workers,folder,smoke=True)
+            final_signal=fixed_train_loss()
+            if not np.isfinite(final_signal) or final_signal>=fixed_signal:
+                raise RuntimeError(f"smoke did not reduce fixed-panel training loss: {fixed_signal} -> {final_signal}")
             if rank==0:
                 trace=audit(model,panel,cfg,args.micro,device)
                 if not np.isfinite(losses).all():
                     raise RuntimeError("nonfinite smoke loss")
-                atomic_json(args.out,{"steps":iterations,"initial_mean_loss":float(np.mean(losses[:10])),"final_mean_loss":float(np.mean(losses[-10:])),"validation":stats,"rank_trace":trace})
+                atomic_json(args.out,{"steps":iterations,"fixed_panel_initial_bce":fixed_signal,"fixed_panel_final_bce":final_signal,"initial_mean_loss":float(np.mean(losses[:10])),"final_mean_loss":float(np.mean(losses[-10:])),"validation":stats,"rank_trace":trace})
             return
         validation=evaluate(model,panel,cfg,"valid",rank,world,device,args.micro,args.workers,folder)
         improved=validation["auc"]>best
@@ -299,6 +315,13 @@ def run(args,cfg,panel,rank,world,device):
             if improved: atomic_save(folder/"best.pt",model.state_dict())
             atomic_save(current,{"config":cfg,"model":model.state_dict(),"opt":optimizer.state_dict(),"next":[epoch+1,0],"stats":[best,stale,history,train_time]})
         if world>1: dist.barrier()
+    # Release references to the last training graph, data and DDP buckets.
+    if iterations:
+        del b, part, cpu, logits, loss
+    del net, optimizer
+    model.zero_grad(set_to_none=True)
+    gc.collect()
+    torch.cuda.empty_cache()
     model.load_state_dict(torch.load(folder/"best.pt",map_location="cpu",weights_only=True))
     test=evaluate(model,panel,cfg,"test",rank,world,device,args.micro,args.workers,folder)
     if rank==0:

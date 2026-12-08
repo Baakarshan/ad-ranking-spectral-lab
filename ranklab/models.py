@@ -214,8 +214,20 @@ class Ranker(nn.Module):
                 if self.kind=="Spectral":
                     x = layer(x,valid,diagnostics)
                 else:
-                    x = layer(x)
+                    previous=x
+                    x=layer(previous)
                     if diagnostics is not None:
-                        diagnostics.append(rank_stats(x))
+                        cma=layer.cma
+                        norm=layer.rms_0(previous)
+                        query=norm[:,-x.size(1):,:]
+                        k,q,_=cma.cal_mix_param_kqv((norm,query,norm))
+                        score=cma.split_heads(q)@cma.split_heads(k).transpose(-1,-2)/math.sqrt(cma.depth)
+                        # The normalized singular entropy is defined on the valid
+                        # query-query principal square of the pyramidal score map.
+                        valid_queries=valid[:,-x.size(1):]
+                        square=score[:,:,:,-x.size(1):]
+                        values=[rank_stats(x[i,ok].unsqueeze(0),square[i,:,ok][:,:,ok]) for i,ok in enumerate(valid_queries)]
+                        diagnostics.append(tuple(sum(v[j] for v in values)/len(values) for j in (0,1)))
+                        valid=valid_queries
             x = x[:,self.length:self.length+8] if self.kind=="Spectral" else x[:,-8:]
         return self.readout(x.mean(1)).squeeze(-1)
