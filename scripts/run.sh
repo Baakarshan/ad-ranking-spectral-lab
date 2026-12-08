@@ -4,7 +4,7 @@ cd "$(dirname "$0")/.."
 mkdir -p work
 exec 8>work/.gpu-train.lock
 flock -n 8
-py="${RANKLAB_PYTHON:-${RANK_PYTHON:-${PYTHON:-python3}}}"
+py="${RANK_PYTHON:-.venv/bin/python}"
 export RANK_PYTHON="$py"
 bash scripts/prepare_data.sh
 export OMP_NUM_THREADS="${OMP_NUM_THREADS:-4}"
