@@ -28,7 +28,7 @@ def architecture():
     fig,axes=plt.subplots(1,3,figsize=(10.5,3.8))
     paths=(("DCNv2 + DIN","Fields + target","DIN history summary","CrossNetV2 + MLP","CTR logit"),
            ("RankMixer","Fields + target","Target attention","Token mixing + FFN","CTR logit"),
-           ("Spectral","Fields + histories","Permutation / MM cross","SVD Q,K / original V","Full mixing + GLU","CTR logit"))
+           ("Spectral","Full history + 10 pool slots","Pool conditions events","Two slots reread events","Pool mixing + GLU per layer","CTR logit"))
     for i,(ax,path) in enumerate(zip(axes,paths)):
         ax.set_title(path[0]); ax.axis("off")
         ys=np.linspace(.85,.07,len(path)-1)

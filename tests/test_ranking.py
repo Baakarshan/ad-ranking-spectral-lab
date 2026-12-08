@@ -31,7 +31,7 @@ class Ranking(unittest.TestCase):
             b={"static":torch.randint(1,12,(3,2)),"history":torch.randint(1,14,(3,4,2)),"price":torch.tensor([0.,1.,34000.]),
                "visual_target":torch.rand(3,64),"visual_history_mean":torch.rand(3,64)}
             b["history"][0]=0
-            net=Ranker(p,c)
+            net=Ranker(p,dict(c,operator="pool-sdpa"))
             diag=[]
             logits=net(b,diag)
             self.assertEqual(logits.shape,(3,))
@@ -42,8 +42,8 @@ class Ranking(unittest.TestCase):
 
     def test_matrix_and_spectra(self):
         configs=jobs({d:"OneTrans" for d in DOMAINS})
-        self.assertEqual(len({c["name"] for c in configs}),18)
-        self.assertEqual([sum(c["family"]==phase for c in configs) for phase in "ABCD"],[5,4,5,4])
+        self.assertEqual(len({c["name"] for c in configs}),19)
+        self.assertEqual([sum(c["family"]==phase for c in configs) for phase in "ABCD"],[5,4,6,4])
         self.assertEqual({(c["scale"],c["depth"],c["width"]) for c in configs},
                          {("small",2,128),("base",3,256),("large",6,384)})
         self.assertEqual({c["domain"] for c in configs if c["seed"]!=2026},{"TaobaoAd_x1"})

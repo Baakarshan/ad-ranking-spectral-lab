@@ -202,15 +202,20 @@ def execute(cfg,code):
 def main():
     from .report import publish
     for folder in ("work","experiments/runs","work/smoke"):Path(folder).mkdir(exist_ok=True,parents=True)
+    codes={}
+    for cfg in jobs():
+        if cfg["domain"] not in codes:
+            codes[cfg["domain"]]=environment_key(cfg)
+        if cfg["model"]=="Spectral" and cfg["variant"]=="full":
+            atomic_json("work/progress.json",dict(stage="operator-stability",name=cfg["name"],done=0,total=TOTAL))
+            operator_policy(cfg,codes[cfg["domain"]])
     # Revisit earlier matched arms after changing the shared operator; their old hashes cannot pass.
     while True:
         configs=jobs()
-        codes={}
         try:
             index=0
             while index<len(configs):
                 cfg=configs[index]
-                if cfg["domain"] not in codes:codes[cfg["domain"]]=environment_key(cfg)
                 atomic_json("work/progress.json",dict(stage=cfg["family"],name=cfg["name"],done=index,total=TOTAL))
                 execute(cfg,codes[cfg["domain"]])
                 index+=1

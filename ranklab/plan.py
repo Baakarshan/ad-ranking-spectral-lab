@@ -1,15 +1,15 @@
-"""The locked eighteen-run A/B/C/D ranking protocol."""
+"""The locked nineteen-run A/B/C/D ranking protocol."""
 from itertools import product
 
 DOMAINS = ("TaobaoAd_x1", "KuaiVideo_x1")
 TAOBAO, KUAI = DOMAINS
 BASES = ("DCNv2-DIN", "RankMixer", "OneTrans", "RankElastor")
-MODES = ("no-mm-cross", "no-spectrum", "no-fullmix-glu")
+MODES = ("no-mm-cross", "no-spectrum", "no-fullmix-glu", "legacy-joint")
 SEEDS = (2026, 2024, 2025)
 SCALES = {"small": (128, 2), "base": (256, 3), "large": (384, 6)}
-VERSION = "spectral-compact-v2"
-TOTAL = 18
-PHASE_ENDS = (5, 9, 14, 18)
+VERSION = "spectral-bidirectional-v3"
+TOTAL = 19
+PHASE_ENDS = (5, 9, 15, 19)
 
 
 def recipe(domain, model, scale="base", seed=2026, variant="full", family="A"):

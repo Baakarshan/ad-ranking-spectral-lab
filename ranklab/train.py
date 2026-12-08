@@ -125,12 +125,8 @@ def audit(model,panel,cfg,micro,device):
         observed=[v for v in f if v is not None]
         traces.append({"layer":layer+1,"erank":float(np.mean(e)),"ferank":float(np.mean(observed)) if observed else None,
                        "ferank_rows":len(observed)})
-    scope="history" if cfg["model"]=="Spectral" and (model_cfg_operator(model)=="sequence-gram" or cfg["variant"]=="no-spectrum") else "active-pool" if cfg["model"]=="Spectral" else "model-specific"
+    scope="history" if cfg["model"]=="Spectral" else "model-specific"
     return {"rows":n,"seed":765,"layers":traces,"score_scope":scope}
-
-
-def model_cfg_operator(model):
-    return model.blocks[0].operator
 
 
 def bench(model,panel,device):

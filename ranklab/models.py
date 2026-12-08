@@ -148,7 +148,6 @@ class SpectralBlock(nn.Module):
         pool = pool*pool_mask.unsqueeze(-1)
         seq = seq*seq_mask.unsqueeze(-1)
         score = None
-        score_on_pool = False
         if self.use_spectrum and self.operator=="sequence-gram":
             pool,seq,score = self._gram_attention(pool,seq,pool_mask,seq_mask)
         else:
@@ -160,15 +159,15 @@ class SpectralBlock(nn.Module):
                 pool = pool+self._sdpa(p,keys,valid)
             # In legacy mode the joint pool update must read the old history.
             if self.legacy and self.use_spectrum:
-                pool,score = self._pool_attention(pool,h,seq_mask)
-                score_on_pool = True
-            if diag is not None and score is None:
+                pool,_ = self._pool_attention(pool,h,seq_mask)
+            if diag is not None:
+                # Extract the history-history submatrix of the actual SDPA
+                # scores only for the fixed offline audit.
                 score = self.q(h) @ self.k(h).transpose(1,2)/math.sqrt(h.size(-1))
         if not self.legacy:
             pool = self.reread(pool,seq,seq_mask)
             if self.operator=="pool-sdpa" and self.use_spectrum:
-                pool,score = self._pool_attention(pool,None,None)
-                score_on_pool = True
+                pool,_ = self._pool_attention(pool,None,None)
         pool = pool*pool_mask.unsqueeze(-1)
         if self.mix is not None:
             pool = (pool+self.mix(pool.flatten(1)).reshape_as(pool))*pool_mask.unsqueeze(-1)
@@ -181,9 +180,7 @@ class SpectralBlock(nn.Module):
             eranks,feranks = [],[]
             for i,live in enumerate(seq_mask):
                 state = torch.cat([pool[i,pool_mask[i]],seq[i,live]],0).unsqueeze(0)
-                if score_on_pool:
-                    scores = score[i:i+1]
-                elif live.any():
+                if live.any():
                     scores = score[i,live][:,live].unsqueeze(0)
                 else:
                     scores = None
