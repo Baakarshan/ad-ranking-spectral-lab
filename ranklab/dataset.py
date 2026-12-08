@@ -249,8 +249,11 @@ def pack_split(name, table, start, stop, spec, maps, visual, target, progress):
                     index=np.nonzero(mask)[0]
                     vec,ok=visual.get(raw_ids[mask])
                     if ok.any():
-                        np.add.at(totals,index[ok],vec[ok])
-                        lengths+=np.bincount(index[ok],minlength=nrow).astype(np.int32)
+                        counts=np.bincount(index[ok],minlength=nrow).astype(np.int32)
+                        present=np.flatnonzero(counts)
+                        starts=np.cumsum(np.r_[0,counts[present][:-1]])
+                        totals[present]+=np.add.reduceat(vec[ok],starts,axis=0)
+                        lengths+=counts
             if visual is not None:
                 arrays['visual_history_mean'][sl]=totals/np.maximum(lengths[:,None],1)
             written+=nrow
