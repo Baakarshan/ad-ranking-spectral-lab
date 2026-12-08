@@ -26,9 +26,9 @@ class Report(unittest.TestCase):
                          "history":[{}],"training_seconds":1,"parameters":15,"dense_parameters":10,
                          "rank_trace":{"layers":[{"erank":2.,"ferank":.5}]},"efficiency":{"latency":[{"batch":64,"mode":"eager","p50_ms":1.,"peak_bytes":100}]}}
                     atomic_json("experiments/runs/"+c["name"]+".json",row)
-                publish(30,configs)
+                publish(18,configs)
                 self.assertTrue(json.loads(Path("experiments/summary.json").read_text())["complete"])
                 self.assertEqual(len(list(Path("docs/figures").glob("*.svg"))),4)
-                self.assertEqual(len(Path("experiments/results_ledger.csv").read_text().splitlines()),31)
+                self.assertEqual(len(Path("experiments/results_ledger.csv").read_text().splitlines()),19)
             finally:
                 os.chdir(repo)

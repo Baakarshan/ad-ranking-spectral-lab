@@ -49,9 +49,10 @@ class SpectralBlock(nn.Module):
             self.tau = nn.Parameter(torch.zeros(()))
             self.beta = nn.Parameter(torch.tensor([0.,1.,0.]))
         self.alpha, self.gamma = cfg["alpha"],cfg["gamma"]
-        self.mix = nn.Linear(tokens*width,tokens*width) if variant!="no-fullmix" else None
+        self.feature_tokens = tokens
+        self.mix = nn.Linear(tokens*width,tokens*width) if variant!="no-fullmix-glu" else None
         self.w1 = nn.Linear(width,2*width)
-        self.w2 = nn.Linear(width,2*width) if variant!="no-glu" else None
+        self.w2 = nn.Linear(width,2*width) if variant!="no-fullmix-glu" else None
         self.w3 = nn.Linear(2*width,width)
         self.wr = nn.Linear(width,width)
 
@@ -67,7 +68,9 @@ class SpectralBlock(nn.Module):
         weights = score.masked_fill(~mask[:,None,:],torch.finfo(score.dtype).min).softmax(-1)
         x = (x+weights@self.v(h))*mask.unsqueeze(-1)
         if self.mix is not None:
-            x = (x+self.mix(x.flatten(1)).reshape_as(x))*mask.unsqueeze(-1)
+            fields=x[:,-self.feature_tokens:]
+            mixed=fields+self.mix(fields.flatten(1)).reshape_as(fields)
+            x=torch.cat([x[:,:-self.feature_tokens],mixed],1)*mask.unsqueeze(-1)
         m = self.out_norm(x)
         feed = F.gelu(self.w1(m))
         if self.w2 is not None:
@@ -147,11 +150,8 @@ class Ranker(nn.Module):
             self.blocks = nn.ModuleList(core.OneTransBlock(8,d,4,(2*d,d),
                                       pyramid_stack_len=8+max(1,self.length//(2**i)),mask_type="paper_causal")
                                       for i in range(depth))
-        elif self.kind=="HyFormer":
-            core = references.module("pinned_hyformer","Hyformer_Pytorch/main_pytorch.py")
-            self.hy = core.HyFormerBackbone(depth,1,1,7,d,4,2*d,encoder_type="longer")
         else:
-            self.blocks = nn.ModuleList(SpectralBlock(self.length+8+int(self.mm),d,cfg) for _ in range(depth))
+            self.blocks = nn.ModuleList(SpectralBlock(8+int(self.mm),d,cfg) for _ in range(depth))
 
     def forward(self,batch,diagnostics=None):
         ids = batch["static"].long()
@@ -193,13 +193,6 @@ class Ranker(nn.Module):
             x = torch.cat([static,(target+pool)[:,None]],1)
             for layer in self.blocks:
                 x = layer(x)
-                if diagnostics is not None:
-                    diagnostics.append(rank_stats(x))
-        elif self.kind=="HyFormer":
-            q = target + seq.sum(1)/mask.sum(1,keepdim=True).clamp_min(1)
-            queries = [q[:,None]]
-            for layer in self.hy.layers:
-                queries,static,_,_,x = layer(queries,static,[seq],[mask])
                 if diagnostics is not None:
                     diagnostics.append(rank_stats(x))
         else:

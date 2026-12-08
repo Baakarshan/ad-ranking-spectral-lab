@@ -1,8 +1,22 @@
 {
- "FuxiCTR":["reczoo/FuxiCTR","183da1c944ba8930fcdcd54114837c081959d748"],
- "RankElastor":["vasile-paskardlgm/RankElastor","68e5f29c9147b0c2263a1d28216b500940c057fe"],
- "OneTrans_Pytorch":["WestbrookLong/OneTrans_Pytorch","8febd7eff9b1f2f63fe1fa4e364af8a8755f51fb"],
- "Hyformer_Pytorch":["WestbrookLong/Hyformer_Pytorch","8463549af3b6648f1a327fda65492e1ea759027f"],
- "RankMixer":["samxiexs/RankMixer","22ebe0784ce9f11d10c73dc4d9c3b5ae2a0a1d57"],
- "SpecFormer":["istarryn/SpecFormer","ecc3ff85230ac2246c85e36193a03ac5112d7b36"]
+  "FuxiCTR": [
+    "reczoo/FuxiCTR",
+    "183da1c944ba8930fcdcd54114837c081959d748"
+  ],
+  "RankElastor": [
+    "vasile-paskardlgm/RankElastor",
+    "68e5f29c9147b0c2263a1d28216b500940c057fe"
+  ],
+  "OneTrans_Pytorch": [
+    "WestbrookLong/OneTrans_Pytorch",
+    "8febd7eff9b1f2f63fe1fa4e364af8a8755f51fb"
+  ],
+  "RankMixer": [
+    "samxiexs/RankMixer",
+    "22ebe0784ce9f11d10c73dc4d9c3b5ae2a0a1d57"
+  ],
+  "SpecFormer": [
+    "istarryn/SpecFormer",
+    "ecc3ff85230ac2246c85e36193a03ac5112d7b36"
+  ]
 }

@@ -7,7 +7,7 @@ import sys
 from pathlib import Path
 
 from .io import atomic_json
-from .plan import BASES, DOMAINS, VERSION, jobs
+from .plan import BASES, TAOBAO, TOTAL, PHASE_ENDS, jobs
 
 
 def verified(path,cfg):
@@ -67,7 +67,7 @@ def main():
         cfg=configs[index]
         name=cfg["name"]
         result=Path("experiments/runs")/(name+".json")
-        atomic_json("work/progress.json",dict(stage=cfg["family"],name=name,done=index,total=30))
+        atomic_json("work/progress.json",dict(stage=cfg["family"],name=name,done=index,total=TOTAL))
         if not verified(result,cfg):
             key=f"{cfg['domain']}-{cfg['model']}-{cfg['scale']}-{cfg['variant']}-{code}"
             smoke=Path("work/smoke")/(key+".json")
@@ -82,15 +82,15 @@ def main():
                 atomic_json("work/recovery.json",dict(name=name,micro=micro,reason="observed training memory exhaustion"))
             assert verified(result,cfg)
         index+=1
-        if index==10:
-            for domain in DOMAINS:
-                base=[json.loads((Path("experiments/runs")/(c["name"]+".json")).read_text()) for c in configs[:10] if c["domain"]==domain]
-                winners[domain]=max(base,key=lambda row:row["best_validation_auc"])["config"]["model"]
+        if index==PHASE_ENDS[0]:
+            base=[json.loads((Path("experiments/runs")/(c["name"]+".json")).read_text())
+                  for c in configs[:index] if c["model"] in BASES]
+            winners[TAOBAO]=max(base,key=lambda row:row["best_validation_auc"])["config"]["model"]
             atomic_json("experiments/validation-selection.json",winners)
             configs=jobs(winners)
-        if index in (10,16,22,30):
+        if index in PHASE_ENDS:
             publish(index,configs)
-    atomic_json("work/progress.json",dict(stage="complete",done=30,total=30))
+    atomic_json("work/progress.json",dict(stage="complete",done=TOTAL,total=TOTAL))
 
 
 if __name__=="__main__":

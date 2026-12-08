@@ -9,7 +9,7 @@ from pathlib import Path
 import numpy as np
 from scipy.stats import ttest_rel
 from .io import atomic_json
-from .plan import DOMAINS, SEEDS
+from .plan import TAOBAO, SEEDS, TOTAL
 
 
 def numeric(x):
@@ -18,7 +18,7 @@ def numeric(x):
 
 def compare(runs,winners):
     records={}
-    for domain in DOMAINS:
+    for domain in (TAOBAO,):
         for metric in ("auc","gauc","logloss"):
             paired=[]
             for s in SEEDS:
@@ -68,9 +68,9 @@ def publish(completed,configs):
     atomic_json(out/"paired-tests.json",paired)
     paragraphs=["# 广告精排统一建模与谱诊断实验报告","","## 1. 问题定义","",
         "在淘宝广告点击与快手视频反馈预测上，测量不同交互结构的排序精度、表征谱与单批推理时间。","","## 2. 方法与理论依据","",
-        "传统基线组合 FuxiCTR 的 DIN 和 DCNv2。RankMixer 将目标注意力摘要与静态字段重排，再应用逐 token 前馈网络。谱模型对有效历史与静态表示施加 FP32 奇异值幂变换。值分支保留输入表示。实验记录静态字段置换、交叉模态与稠密全混合的组合效果。","","![结构图](figures/architecture.png)","",
+        "传统基线组合 FuxiCTR 的 DIN 和 DCNv2。RankMixer 将目标注意力摘要与静态字段重排，再应用逐 token 前馈网络。谱模型对有效历史与静态表示施加 FP32 奇异值幂变换。值分支保留输入表示。谱注意力覆盖全部历史位置。全混合矩阵作用于每层接受历史信息后的 8 个特征 token，快手另含 1 个视觉交叉 token。联合消融同时移除参数全混合与 GLU。","","![结构图](figures/architecture.png)","",
         "## 3. 实验协议","","官方数据面板使用冻结编码。两张 GPU 共用有效批量 8192。前 5% 计划步数线性预热，随后余弦衰减。验证 AUC 连续两轮未创新高即停止，最多 12 轮。每次训练仅用验证 AUC 选择权重。各模型的微批量依据实测吞吐选取。淘宝典型历史上限 50，快手正负历史各截断至 100。","","## 4. 主结果与显著性","",
-        f"已收录 {completed} / 30 次独立训练。表中 AUC、gAUC 和 Logloss 为所选权重在官方测试集的实测值。","","|数据集|模型|尺度|种子|变体|AUC|gAUC|Logloss|轮数|","|---|---|---|---:|---|---:|---:|---:|---:|"]
+        f"已收录 {completed} / {TOTAL} 次独立训练。表中 AUC、gAUC 和 Logloss 为所选权重在官方测试集的实测值。","","|数据集|模型|尺度|种子|变体|AUC|gAUC|Logloss|轮数|","|---|---|---|---:|---|---:|---:|---:|---:|"]
     for r in records:
         formatted=[]
         for k in ("auc","gauc","logloss"):
@@ -82,7 +82,7 @@ def publish(completed,configs):
                 cell=f"**{cell}**" if value==top[0] else f"<u>{cell}</u>"
             formatted.append(cell)
         paragraphs.append("|"+"|".join(map(str,[r["domain"],r["model"],r["scale"],r["seed"],r["variant"],*formatted,r["epochs"]]))+"|")
-    paragraphs+=["","各域在种子 2026 的验证集上锁定最强基线。3 个匹配种子完成后计算双侧配对 t 检验。"]
+    paragraphs+=["","淘宝域在种子 2026 的验证集上锁定最强基线。快手域报告单种子消融。3 个匹配种子完成后计算双侧配对 t 检验。"]
     for v in paired.values():
         paragraphs.append(f"- {v['domain']} 的 {v['metric']} 对照 {v['baseline']}，均值差 {v['mean_delta']:+.5f}，差值标准差 {v['sd_delta']:.5f}，双侧 p 为 {numeric(v['p'])}。")
     paragraphs+=["","## 5. 谱机理与消融","","同一固定样本测量稳定秩与归一化奇异值熵。源模型不存在方阵注意力分数的层以缺测表示。不同模型可能使用不同数量的 token，因此稳定秩同时受实际矩阵尺寸影响。单独的谱轨迹无法建立因果关系。","","![秩轨迹](figures/ranks.png)","","![缩放](figures/scaling.png)","","## 6. 效率与局限性","",
@@ -93,6 +93,6 @@ def publish(completed,configs):
     path.with_suffix(".tmp").write_text("\n".join(paragraphs)+"\n")
     path.with_suffix(".tmp").replace(path)
     (docs/f"phase-{completed}.md").write_text(path.read_text())
-    if completed==30:
-        if len(paired)!=6: raise RuntimeError("missing paired tests")
+    if completed==TOTAL:
+        if len(paired)!=3: raise RuntimeError("missing paired tests")
         atomic_json(out/"summary.json",{"complete":True,"runs":completed,"selection":winners,"paired":paired,"ledger":str(ledger),"report":str(path)})

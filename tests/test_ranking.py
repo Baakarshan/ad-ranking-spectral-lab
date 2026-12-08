@@ -25,7 +25,7 @@ class Ranking(unittest.TestCase):
     def test_all_baselines_and_ablations(self):
         torch.manual_seed(42)
         torch.set_num_threads(1)
-        for c in jobs()[:16]:
+        for c in jobs():
             p=Panel()
             p.visual_dim=64 if c["domain"]==DOMAINS[1] else 0
             b={"static":torch.randint(1,12,(3,2)),"history":torch.randint(1,14,(3,4,2)),"price":torch.tensor([0.,1.,34000.]),
@@ -42,7 +42,11 @@ class Ranking(unittest.TestCase):
 
     def test_matrix_and_spectra(self):
         configs=jobs({d:"OneTrans" for d in DOMAINS})
-        self.assertEqual(len({c["name"] for c in configs}),30)
+        self.assertEqual(len({c["name"] for c in configs}),18)
+        self.assertEqual([sum(c["family"]==phase for c in configs) for phase in "ABCD"],[5,4,5,4])
+        self.assertEqual({(c["scale"],c["depth"],c["width"]) for c in configs},
+                         {("small",2,128),("base",3,256),("large",6,384)})
+        self.assertEqual({c["domain"] for c in configs if c["seed"]!=2026},{"TaobaoAd_x1"})
         e,f=rank_stats(torch.eye(3)[None],torch.eye(3)[None])
         self.assertAlmostEqual(e,3)
         self.assertAlmostEqual(f,1)
